@@ -1,7 +1,7 @@
 /* Program to import set of Excel files obtained from Russell */
 /* Each Excel file has the same format, but covers different years */
 /* The file names indicate whether the data concerns the Russell 1000, 2000, or Micro index */
-/* Variable names (column headers) are repeated throughout the file, and eliminated after importing *
+/* Variable names (column headers) are repeated throughout the file, and eliminated after importing */
 /* Finally, CRSP permnos are matched to the index constituent data by ticker-date pairs */
 
 /* Author:  Raisa Velthuis */
@@ -13,7 +13,7 @@ libname crsp 'D:\WRDS\2013'; /* location of crsp.msf table */
 
 * import files;
 %macro get_filenames(location);
-/* From: http://stackoverflow.com/questions/1409543/using-sas-macro-to-pipe-a-list-of-filenames-from-
+/* From: https://stackoverflow.com/questions/1409543 */
 filename _dir_ "%bquote(&location.)";
 data filenames(keep=memname);       
 handle=dopen( '_dir_' );       
@@ -33,6 +33,7 @@ filename _dir_ clear;
 
 %macro get_files(out=);
     /* Adapted from: http://www.nesug.org/Proceedings/nesug11/cc/cc17.pdf */
+    %local i j tot;
 
     /* Select index */
     data files; set filenames; where find(memname,"&out.")>0; i = _n_; run;
@@ -49,27 +50,44 @@ filename _dir_ clear;
         filename fileloc "&path.%trim(%left(&file.))";         
         LIBNAME XLSLIB "&path.%trim(%left(&file.))";
 
+        /* Worksheets are the members whose names end in $ (other members are named ranges,
+           which would import the same rows twice). The General sheet is skipped. */
         proc sql noprint;
         /***Get total Number of Sheets***/
             select count(distinct(MEMNAME)) into: tot
          from sashelp.vtable
-         where LIBNAME ='XLSLIB' AND INDEX(MEMNAME,'General')=0;
-        /**Get the sheet names in to macro variables***/          
-         select distinct(MEMNAME) into: v1 - :v%trim (%left(&tot))
-         from sashelp.vtable
-         where LIBNAME ='XLSLIB' AND INDEX (MEMNAME,'General')=0;
+         where LIBNAME ='XLSLIB' AND INDEX(MEMNAME,'General')=0
+               AND substr(MEMNAME, length(MEMNAME), 1) = '$';
+        quit;
+        %let tot = &tot;
 
-        %* import data;
-        PROC IMPORT OUT= WORK.Russell_&i
-                    DATAFILE= fileloc
-                    DBMS=EXCEL REPLACE;
-         RANGE="&v1.";
-         GETNAMES=YES;
-         MIXED=NO;
-         SCANTEXT=YES;
-         USEDATE=YES;
-         SCANTIME=YES;
-        RUN;
+        %if &tot = 0 %then %put WARNING: No worksheets found in &file.;
+        %else %do;
+            proc sql noprint;
+            /**Get the sheet names in to macro variables***/
+             select distinct(MEMNAME) into: v1 - :v&tot
+             from sashelp.vtable
+             where LIBNAME ='XLSLIB' AND INDEX(MEMNAME,'General')=0
+                   AND substr(MEMNAME, length(MEMNAME), 1) = '$';
+            quit;
+
+            %* import every worksheet;
+            %do j = 1 %to &tot;
+                %put Sheet &j of &tot: &&v&j;
+                PROC IMPORT OUT= WORK.Russell_&i._&j
+                            DATAFILE= fileloc
+                            DBMS=EXCEL REPLACE;
+                 RANGE="&&v&j";
+                 GETNAMES=YES;
+                 MIXED=NO;
+                 SCANTEXT=YES;
+                 USEDATE=YES;
+                 SCANTIME=YES;
+                RUN;
+            %end;
+        %end;
+        LIBNAME XLSLIB clear;
+        filename fileloc clear;
     %end;
 
     %* combine files;     
@@ -101,25 +119,28 @@ filename _dir_ clear;
     where a.ticker is not missing     group by a.date, a.ticker     order by a.date, a.ticker
     ;     
     quit;     
-    proc sql;
-    create table &out._id as
-    select intnx('month',a.date,0,'e') as date format date9., a.*,
+    proc sql; /* match permnos; mdate is the month-end date, rdate the Russell date */
+    create table &out._match as
+    select intnx('month',a.date,0,'e') as mdate format date9., a.date as rdate, a.ticker, a.iwght,
         b.permno, b.comnam, b.exchcd, b.shrcd, b.shrcls, abs(c.prc)*c.shrout as mcap
     from &out._id as a
-    left join (select * from crsp.stocknames where ticker is not missing) as b     
+    left join (select * from crsp.stocknames where ticker is not missing) as b
     on a.ticker = b.ticker and a.date between b.namedt and b.nameenddt
     left join crsp.msf as c
     on b.permno = c.permno and intnx('month',a.date,0,'e') = intnx('month',c.date,0,'e')
-    order by a.date, a.ticker, mcap desc
-    ;     
+    order by mdate, a.ticker, mcap desc, rdate desc
+    ;
     quit;
-    data &out._id; * remove duplicate permno matches;
-    set &out._id;
-    where permno is not missing;     
-    by date ticker descending mcap;
+    data &out._id; * remove duplicate permno matches: keep the largest match per ticker and month, from the latest Russell date;
+    set &out._match;
+    where permno is not missing;
+    by mdate ticker descending mcap;
     if first.ticker;
-    keep date permno iwght comnam;
-    run; %mend;
+    rename mdate=date;
+    keep mdate permno iwght comnam;
+    run;
+    proc datasets nolist; delete &out._match; quit;
+    %mend;
 %add_permnos(out=R1);
 %add_permnos(out=R2);
 %add_permnos(out=RMicro);
@@ -161,7 +182,7 @@ merge nmembers1(drop=_type_ rename=(_freq_=nR1)) nmembers2(drop=_type_  rename=(
      nmembers3(drop=_type_  rename=(_freq_=nRM));
 by date; run;
 
-*time series plot - number of funds; 
+*time series plots - index weights and number of stocks;
 ods pdf file="&path.Russell N iwght.pdf" ; 
 goptions reset=all; options orientation=landscape;
 legend label=none value=(h=2 'Russell 1000' 'Russell 2000' 'Russell Micro') cborder=black;
@@ -186,5 +207,5 @@ ods pdf close;
 
 * clean up; 
 proc datasets nolist;
-delete filenames Membersmcap Nmembers: R1 R1_id R2 R2_id RMicro RMicro_id;
+delete filenames Nmembers: R1 R1_id R2 R2_id RMicro RMicro_id;
 quit;
