@@ -18,7 +18,7 @@ libname project "E:\Dropbox\Data\";                        /* where output is sa
 filename DIRLIST pipe "dir /B /s &rtpath.*.csv";
 data dirlist;
   infile DIRLIST truncover;
-  input filename $100.;
+  input filename $500.;
 run;
 
 /*--- 2. read every file, taking the ticker from the file name ----*/
@@ -29,7 +29,7 @@ data robintrack;
   set dirlist;
   infile dummy filevar = filename dlm=',' LRECL=32767 end=done firstobs=2 dsd truncover;
   do while(not done);
-    ticker = substr(scan(filename,-1,'\'), 1, length(scan(filename,-1,'\'))-4);
+    ticker = substr(scan(filename,-1,'/\'), 1, length(scan(filename,-1,'/\'))-4); * split on / or \, so Unix and Windows paths both work;
     if ticker not in ("_PRN","_OUT"); * _PRN and _OUT are administrative files, not securities;
     input timestamp users_holding;
     output;
